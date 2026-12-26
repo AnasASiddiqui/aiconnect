@@ -28,6 +28,41 @@ test('structured content that no text block holds comes after the text', () => {
   assert.deepEqual(read, { content: ['One book matches.'], structuredContent: { title: 'Piranesi', copies: 3 } });
 });
 
+test('structured content a text block holds after a sentence is read once, and its links and long ids are kept', () => {
+  const url = 'https://books.example/piranesi';
+  const json = `{"id": 1234567890123456789, "url": "${url}"}`;
+  const structuredContent = JSON.parse(json);
+  for (const between of ['\n\n', ' ']) {
+    const content = [{ type: 'text' as const, text: `One book matches:${between}${json}` }];
+    const read = toolResultText({ content, structuredContent });
+    assert.equal(read, `{"content":["One book matches:",${json}]}`);
+    assert.ok(linkAllowed(url, { toolResults: [read] }));
+  }
+});
+
+test('beside an image, structured content a text block holds after a sentence is read once', () => {
+  const result = {
+    content: [
+      { type: 'text' as const, text: 'The cover:\n{"title":"Piranesi"}' },
+      { type: 'image' as const, data: 'aGk=', mimeType: 'image/png' },
+    ],
+    structuredContent: { title: 'Piranesi' },
+  };
+  assert.deepEqual(toolResultContent(result, true), [
+    { type: 'text', text: 'The cover:' },
+    { type: 'text', text: '{"title":"Piranesi"}' },
+    { type: 'image', url: 'data:image/png;base64,aGk=' },
+  ]);
+});
+
+test('structured content that differs from the JSON after a sentence is kept beside the text', () => {
+  const content = [{ type: 'text' as const, text: 'One book: {"title":"Piranesi"}' }];
+  const structuredContent = { title: 'Piranesi', copies: 3 };
+  assert.deepEqual(JSON.parse(toolResultText({ content, structuredContent })), {
+    content: [content[0].text], structuredContent,
+  });
+});
+
 // What the official Python SDK sends for a typed tool that returns no object: a list has one text block per item.
 function typed(result: unknown, ...texts: string[]) {
   return { content: texts.map((text) => ({ type: 'text' as const, text })), structuredContent: { result } };

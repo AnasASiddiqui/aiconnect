@@ -3,6 +3,7 @@
 // a result with images reads as parts, one per block: a text block as its text, an image block as the image, and
 // any other block, and the structured content when no text block already holds it, as its JSON. Any other result
 // reads as one JSON document holding each block, plus the structured content when the blocks do not already hold it.
+// A text block that holds a sentence and then the structured content reads as two blocks, the sentence and the JSON.
 // The answer guard reads the addresses of a result in JSON as the tool's own (see `toolFields` in answerLinks.ts),
 // so the address of a resource or of a resource link is a link the answer may give. The model receives no sound and
 // no binary resource: the document says what each one is, and its base64 stays out of the text, so neither the
@@ -62,6 +63,24 @@ function unmirrored({ content = [], structuredContent }: ResultContent): unknown
     : structuredContent;
 }
 
+// The blocks, with a text that holds a sentence and then the structured content as JSON split in two, so the model
+// reads the data once. The JSON is looked for at the first bracket only, so a long text is parsed once.
+function separated(result: ResultContent): ContentBlock[] {
+  const { content = [] } = result;
+  const structured = unmirrored(result);
+  if (structured === undefined) {
+    return content;
+  }
+  return content.flatMap((block) => {
+    const start = block.type === 'text' ? block.text.search(/[{[]/) : -1;
+    if (block.type !== 'text' || start < 1) {
+      return [block];
+    }
+    const json = { ...block, text: block.text.slice(start) };
+    return mirrors(json, structured) ? [{ ...block, text: block.text.slice(0, start).trimEnd() }, json] : [block];
+  });
+}
+
 // Whether the structured content only repeats the text blocks. The official Python SDK and FastMCP send a typed text,
 // number or list as text and again as `{"result": value}`, and the SDK gives each item of a list a block of its own.
 function repeatsBlocks(structured: unknown, content: ContentBlock[]): boolean {
@@ -80,6 +99,14 @@ export function toolResultText(result: ResultContent): string {
   }
   if (content.length === 0) {
     return JSON.stringify(structured);
+  }
+  const blocks = separated(result);
+  if (blocks.length > content.length) {
+    // The JSON goes in as the tool wrote it, which keeps every digit of a long id. The whole stays one JSON document,
+    // so the answer guard still finds each address as a field.
+    const items = blocks.map((block) =>
+      block.type === 'text' && mirrors(block, structured) ? block.text : JSON.stringify(blockValue(block)));
+    return `{"content":[${items.join(',')}]}`;
   }
   if (!repeatsBlocks(structured, content)) {
     return JSON.stringify({ content: content.map(blockValue), structuredContent: structured });
@@ -110,8 +137,9 @@ export function toolResultContent(result: ResultContent, images: boolean): strin
   if (!images || !content.some((block) => block.type === 'image')) {
     return toolResultText(result);
   }
-  const structured = unmirrored(result);
-  const parts = content.map(blockPart);
+  const blocks = separated(result);
+  const structured = unmirrored({ ...result, content: blocks });
+  const parts = blocks.map(blockPart);
   return structured === undefined
     ? parts
     : [...parts, { type: 'text', text: JSON.stringify({ structuredContent: structured }) }];
