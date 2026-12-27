@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DECLINED } from './approval/approvalGate.ts';
 import type { ConversationApproval } from './approval/approvalGate.ts';
 import { createApprovalMemory } from './approval/approvalMemory.ts';
 import type { ApprovalAnswer, ApprovalMode, ApprovalRequest } from './approval/approvalPolicy.ts';
@@ -113,12 +114,40 @@ test('a call the model says changes data reaches the card in every mode and runs
     assert.deepEqual(ran, [{ name: 'empty_cart' }]);
     assert.deepEqual(shown[0].arguments, {});
   }
-  const { tools, ran } = shop();
-  const { session, requests } = played([calling({ id: 'e2', name: 'empty_cart',
-    arguments: { [CHANGES_DATA_ARGUMENT]: true } }), says('Kept.')]);
-  await runConversation({ session, tools, messages: QUESTION, approval: approving('trust', ['decline']).approval });
-  assert.deepEqual(ran, []);
-  assert.match(String(requests[1].messages.at(-1)?.content), /the visitor declined this action/);
+});
+
+// The model can change its mind about the label between calls. The visitor declined the action itself.
+test('a declined call stays declined when the model drops the warning or sets it to false', async () => {
+  for (const mode of ['ask', 'auto', 'trust'] as const) {
+    const { tools, ran } = shop();
+    const { approval, cards } = approving(mode, ['decline']);
+    const { session, requests } = played([
+      calling({ id: 'e1', name: 'empty_cart', arguments: { [CHANGES_DATA_ARGUMENT]: true } }),
+      calling({ id: 'e2', name: 'empty_cart', arguments: {} }),
+      calling({ id: 'e3', name: 'empty_cart', arguments: { [CHANGES_DATA_ARGUMENT]: false } }),
+      says('Kept.'),
+    ]);
+    await runConversation({ session, tools, messages: QUESTION, approval });
+    assert.deepEqual(ran, [], mode);
+    assert.deepEqual(cards.map((card) => card.call.id), ['e1'], mode);
+    const results = requests.slice(1).map((request) => request.messages.at(-1));
+    assert.match(String(results[0]?.content), /the visitor declined this action/, mode);
+    assert.deepEqual(results, ['e1', 'e2', 'e3'].map((toolCallId) => ({
+      role: 'tool', toolCallId, name: 'empty_cart', content: DECLINED,
+    })), mode);
+  }
+});
+
+// When the tool owns the argument, changing its value changes the action the visitor is asked to approve.
+test('a different value of the tool\'s own argument gets a new card after a decline', async () => {
+  const { tools, ran } = shop([DELETE_ACCOUNT]);
+  const { approval, cards } = approving('ask', ['decline', 'approve']);
+  const first = { id: 'd1', name: 'delete_account', arguments: { [CHANGES_DATA_ARGUMENT]: true } };
+  const next = { id: 'd2', name: 'delete_account', arguments: { [CHANGES_DATA_ARGUMENT]: false } };
+  const { session } = played([calling(first), calling(next), says('Done.')]);
+  await runConversation({ session, tools, messages: QUESTION, approval });
+  assert.deepEqual(cards.map((card) => card.call), [first, next]);
+  assert.deepEqual(ran, [{ name: 'delete_account', [CHANGES_DATA_ARGUMENT]: false }]);
 });
 
 // The audit of 15 December 2026 found calls that ran with no card when the model's word was not a boolean.
